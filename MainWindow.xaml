@@ -89,7 +89,7 @@
                     <Button Content="更新" Style="{StaticResource MenuBarButton}" Click="OnMenuUpdate">
                         <Button.ContextMenu>
                             <ContextMenu Style="{StaticResource MenuBarContextMenu}">
-                                <MenuItem x:Name="MenuCheckUpdate" Header="立即检查更新" Click="OnCheckUpdates"/>
+                                <MenuItem x:Name="MenuCheckUpdate" Header="检查 JDK 更新…" Click="OnCheckUpdates"/>
                                 <MenuItem x:Name="MenuUpdateAll" Header="全部更新" Click="OnUpdateAll" Visibility="Collapsed"/>
                                 <Separator/>
                                 <MenuItem x:Name="MenuAutoUpdate" Header="自动检查更新" IsCheckable="True"
@@ -267,7 +267,7 @@
                     <StackPanel Orientation="Horizontal" HorizontalAlignment="Right" VerticalAlignment="Center">
                         <TextBlock x:Name="LastCheckText" Foreground="{DynamicResource FgFaint}" FontSize="11"
                                    VerticalAlignment="Center" Margin="0,0,12,0"/>
-                        <Button Content="检查更新" Style="{StaticResource FlatButton}" Click="OnCheckUpdates" Padding="14,7"/>
+                        <Button Content="检查 JDK 更新" Style="{StaticResource FlatButton}" Click="OnCheckUpdates" Padding="14,7"/>
                     </StackPanel>
                 </Grid>
             </Border>

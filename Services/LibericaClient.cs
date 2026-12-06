@@ -133,7 +133,9 @@ public sealed class LibericaClient
     public static long BuildKey(string version)
     {
         var head = version.Split('+')[0];
-        var segs = head.Split('.', '-', '_');
+        // "8u514" 这类 Java 8 版本用 'u' 分隔，必须先拆开，否则整串只取到前导数字 8，
+        // 所有 8uXXX 的 BuildKey 完全相同（曾导致 Java 8 永远检测不到更新）。
+        var segs = head.Split('.', '-', '_', 'u', 'U');
         long key = 0;
         var used = 0;
         foreach (var seg in segs)

@@ -42,6 +42,7 @@ public partial class MainWindow : Window
             if (_installed.All(x => x.Path != jdk.Path)) _installed.Add(jdk);
             _store.SaveAll(_installed);
             ReloadInstalled();
+            PrunePendingUpdates();
             SetStatus($"Java {jdk.FeatureVersion} {jdk.Version} 安装完成");
         });
         _queue.JobFinished += job => Dispatcher.Invoke(UpdateQueueBars);
@@ -233,21 +234,31 @@ public partial class MainWindow : Window
     }
 
     /// <summary>
-    /// 刷新版本信息。按官方 API 文档：
+    /// 刷新版本信息（小版本更新）。
     ///   • 不拉取全量列表，也不使用缓存
-    ///   • 对每个已装 JDK 查一次 latestInFeatureVersion（约 640 字节）
+    ///   • 每个已装大版本查一次 version-modifier=latest（约 1.2 KB），按 BuildKey 严格比较
     ///   • 仅在「添加 JDK」时才拉全量列表
     /// </summary>
-    private async Task RefreshUpdateInfoAsync(bool silentIfNone = true)
+    private async Task<bool> RefreshUpdateInfoAsync(bool silentIfNone = true)
     {
         try
         {
             using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(60));
             var infos = await Task.Run(() => _updates.CheckAsync(cts.Token), cts.Token);
             ApplyUpdateResult(infos);
+            return true;
         }
-        catch (OperationCanceledException) { if (!silentIfNone) SetStatus("检查超时"); }
-        catch (Exception ex) { if (!silentIfNone) SetStatus("检查失败：" + ex.Message); }
+        catch (OperationCanceledException)
+        {
+            if (!silentIfNone) SetStatus("检查超时，请检查网络");
+            return false;
+        }
+        catch (Exception ex)
+        {
+            App.LogFatal(ex);
+            if (!silentIfNone) SetStatus("检查失败：" + ex.Message);
+            return false;
+        }
     }
 
     private void UpdateEnvSummary()
@@ -638,22 +649,44 @@ public partial class MainWindow : Window
 
         ReloadInstalled();
         SyncUpdateUi();
+        SyncUpdateBadge();
 
-        // 只有真的有更新才显示
-        if (infos.Count == 0)
+        SetStatus(infos.Count == 0
+            ? "所有 JDK 均为最新版本（含小版本）"
+            : $"发现 {infos.Count} 个 JDK 有小版本更新");
+    }
+
+    /// <summary>按 _pendingUpdates 同步顶部徽标与「全部更新」菜单项。</summary>
+    private void SyncUpdateBadge()
+    {
+        if (_pendingUpdates.Count == 0)
         {
             UpdateBadge.Visibility = Visibility.Collapsed;
             MenuUpdateAll.Visibility = Visibility.Collapsed;
-            SetStatus("已是最新版本");
+            return;
         }
-        else
-        {
-            UpdateBadge.Content = $"{infos.Count} 个可更新";
-            UpdateBadge.Visibility = Visibility.Visible;
-            MenuUpdateAll.Header = $"全部更新（{infos.Count}）";
-            MenuUpdateAll.Visibility = Visibility.Visible;
-            SetStatus($"发现 {infos.Count} 个 JDK 有更新");
-        }
+
+        UpdateBadge.Content = $"{_pendingUpdates.Count} 个可更新";
+        UpdateBadge.Visibility = Visibility.Visible;
+        MenuUpdateAll.Header = $"全部更新（{_pendingUpdates.Count}）";
+        MenuUpdateAll.Visibility = Visibility.Visible;
+    }
+
+    /// <summary>更新完成后清掉已不再成立的更新提示（例如刚把 17 更新到最新）。</summary>
+    private void PrunePendingUpdates()
+    {
+        var before = _pendingUpdates.Count;
+        _pendingUpdates = _pendingUpdates
+            .Where(u => _installed
+                .Where(j => j.FeatureVersion == u.Feature)
+                .Any(j => LibericaClient.BuildKey(u.LatestVersion) > LibericaClient.BuildKey(j.Version)))
+            .ToList();
+
+        if (_pendingUpdates.Count == before) return;
+
+        _latestByFeature.Clear();
+        foreach (var i in _pendingUpdates) _latestByFeature[i.Feature] = i.LatestVersion;
+        SyncUpdateBadge();
     }
 
     private void SyncUpdateUi()
@@ -714,19 +747,42 @@ public partial class MainWindow : Window
 
     private async Task CheckUpdatesAsync()
     {
-        SetStatus("正在检查更新…");
-        ShowBusy(true, "正在检查更新…");
-        try { await RefreshUpdateInfoAsync(silentIfNone: false); }
+        SetStatus("正在检查 JDK 小版本更新…");
+        ShowBusy(true, "正在检查 JDK 小版本更新…");
+
+        bool ok;
+        try { ok = await RefreshUpdateInfoAsync(silentIfNone: false); }
         finally { ShowBusy(false, null); }
+
+        if (!ok || _pendingUpdates.Count == 0) return;
+
+        // 检查结果用对话框明确呈现，并询问是否立即更新（否则徽标容易被忽略）
+        var lines = _pendingUpdates.Select(u =>
+            $"Java {u.Feature}（{VariantLabel(u.Variant)}）：{u.InstalledVersion} → {u.LatestVersion}");
+        var body = $"发现 {_pendingUpdates.Count} 个 JDK 有小版本更新：\n\n" +
+                   string.Join("\n", lines) +
+                   "\n\n是否立即全部更新？安装完成后会自动删除旧版本。";
+
+        if (MsgWindow.Confirm(this, "发现 JDK 小版本更新", body))
+            OnUpdateAll(this, new RoutedEventArgs());
     }
+
+    private static string VariantLabel(string variant) => variant switch
+    {
+        "full" => "Full · 含 JavaFX",
+        "lite" => "Lite · 精简",
+        _ => "标准",
+    };
 
     private async void OnCheckUpdates(object sender, RoutedEventArgs e) => await CheckUpdatesAsync();
 
     private void OnShowUpdates(object sender, RoutedEventArgs e)
     {
         if (_pendingUpdates.Count == 0) { SetStatus("没有可更新的 JDK"); return; }
-        var lines = _pendingUpdates.Select(u => $"Java {u.Feature}: {u.InstalledVersion} → {u.LatestVersion}");
-        MsgWindow.Show(this, "可用更新", string.Join("\n", lines), false);
+        var lines = _pendingUpdates.Select(u =>
+            $"Java {u.Feature}（{VariantLabel(u.Variant)}）：{u.InstalledVersion} → {u.LatestVersion}");
+        MsgWindow.Show(this, "JDK 小版本更新",
+            string.Join("\n", lines) + "\n\n可在每张卡片上点「更新」，或用「更新 → 全部更新」。", false);
     }
 
     private void OnUpdateAll(object sender, RoutedEventArgs e)

@@ -143,9 +143,15 @@ public partial class AddJdkWindow : Window
             .ToHashSet();
         var onlyLatest = OnlyLatest.IsChecked == true;
 
+        // latestInFeatureVersion 对同一大版本的 psu / cspu 两条构建线都会置 true，
+        // 直接用它会出现「两条都标最新」。这里按 大版本+变体 取 BuildKey 最大者作为唯一最新。
+        var latestKeys = _cache
+            .GroupBy(r => (r.FeatureVersion, r.Variant))
+            .ToDictionary(g => g.Key, g => g.Max(r => LibericaClient.BuildKey(r.Version)));
+
         var rows = _cache
             .Where(r => variants.Contains(r.Variant))
-            .Where(r => !onlyLatest || r.LatestInFeatureVersion)
+            .Where(r => !onlyLatest || latestKeys[(r.FeatureVersion, r.Variant)] == LibericaClient.BuildKey(r.Version))
             .OrderByDescending(r => LibericaClient.BuildKey(r.Version))
             .ThenBy(r => r.Variant)
             .ToList();
@@ -161,7 +167,7 @@ public partial class AddJdkWindow : Window
             left.Children.Add(new TextBlock { Text = r.Version + "  ·  " + r.VariantLabel, FontSize = 12 });
             var tags = new List<string>();
             if (r.Lts) tags.Add("LTS");
-            if (r.LatestInFeatureVersion) tags.Add("最新");
+            if (latestKeys[(r.FeatureVersion, r.Variant)] == LibericaClient.BuildKey(r.Version)) tags.Add("最新");
             tags.Add(r.FileName);
             left.Children.Add(new TextBlock
             {

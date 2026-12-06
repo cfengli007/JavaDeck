@@ -14,13 +14,14 @@ public sealed class UpdateInfo
 }
 
 /// <summary>
-/// 更新检查。
-/// 策略（按官方 API 文档）：
-///   • 对每个已装 JDK 发一次「按 version 查询」，读 latestInFeatureVersion 标志
-///   • 该标志为 true → 已是最新，无需任何比较或缓存
-///   • 为 false → 再用 version-modifier=latest 拿该大版本最新构建（含下载链接）
-/// 开销：每个 JDK 约 640 字节，有更新时额外 1.2 KB。
-/// 不涉及任何列表缓存。
+/// 更新检查（大版本内的小版本 / 小构建更新）。
+/// 策略：
+///   • 每个已装大版本发一次 version-modifier=latest 查询，拿该大版本的最新构建（含下载链接）
+///   • 在结果里按 BuildKey 取最大者，与已装版本严格比较，只有更新才报
+/// 为什么不能只看 latestInFeatureVersion：
+///   BellSoft 对同一大版本的 psu / cspu 两条构建线都会置 true。
+///   实例：已装 17.0.21.0.3+5 时该标志为 true，但官方已有更新的 17.0.21.1+5（晚 3 周发布）。
+///   因此「标志为 true = 已最新」的短路会漏掉小版本更新。
 /// </summary>
 public sealed class UpdateChecker : IDisposable
 {
@@ -40,7 +41,7 @@ public sealed class UpdateChecker : IDisposable
         _timer = new Timer(async _ =>
         {
             try { onResult(await CheckAsync()); }
-            catch (Exception ex) { onError?.Invoke(ex.Message); }
+            catch (Exception ex) { App.LogFatal(ex); onError?.Invoke(ex.Message); }
         }, null, TimeSpan.FromSeconds(3), interval);
     }
 
@@ -67,41 +68,25 @@ public sealed class UpdateChecker : IDisposable
                 _ => "jdk",
             };
 
-            VersionStatus? status;
-            try { status = await _api.CheckVersionAsync(current.FeatureVersion, current.Version, bundleType, ct); }
+            LibericaRelease? latest;
+            try { latest = await _api.GetLatestAsync(current.FeatureVersion, bundleType, ct); }
             catch (OperationCanceledException) { throw; }
-            catch { continue; }
+            catch (Exception ex) { App.LogFatal(ex); continue; }
 
-            if (status == null) continue;
+            if (latest == null) continue;
 
-            var info = new UpdateInfo
+            // 严格比较：只有官方最新构建确实比已装的新才算更新，绝不把降级报成更新
+            if (LibericaClient.BuildKey(latest.Version) <= LibericaClient.BuildKey(current.Version))
+                continue;
+
+            results.Add(new UpdateInfo
             {
                 Feature = current.FeatureVersion,
                 InstalledVersion = current.Version,
+                LatestVersion = latest.Version,
                 Variant = current.Variant,
-            };
-
-            // 官方标志：true 就是最新，直接跳过
-            if (status.IsLatestInFeature)
-            {
-                info.LatestVersion = current.Version;
-                continue;
-            }
-
-            // 不是最新 → 查该大版本最新构建
-            try
-            {
-                var latest = await _api.GetLatestAsync(current.FeatureVersion, bundleType, ct);
-                if (latest != null && LibericaClient.BuildKey(latest.Version) > LibericaClient.BuildKey(current.Version))
-                {
-                    info.LatestVersion = latest.Version;
-                    info.Release = latest;
-                }
-            }
-            catch (OperationCanceledException) { throw; }
-            catch { }
-
-            if (info.HasUpdate) results.Add(info);
+                Release = latest,
+            });
         }
 
         return results;

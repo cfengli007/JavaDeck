@@ -19,7 +19,7 @@ Windows 原生的 JDK 版本管理器，为「多版本 Minecraft + 其他 Java 
 | 安装队列 | 下载并行、解压串行，实时进度，可单独取消 |
 | 环境变量管理 | 安装自动加入 PATH 末尾；设为 JAVA_HOME 时从 PATH 移除 |
 | PATH 排序 | 只管理 JDK 之间的相对顺序，其它路径位置不动 |
-| 更新检查 | 逐版本查询 BellSoft 的 `latestInFeatureVersion` 标志 |
+| 更新检查 | 检查每个已装 JDK 的小版本更新（同大版本内的新构建），可单条或全部更新 |
 | Minecraft 对照 | 拉 Mojang 版本清单，标出各 MC 版本需要的 Java |
 | 深色主题 | 浅色 / 深色 / 跟随系统，含 DWM 原生深色框架 |
 | 托盘常驻 | 关闭窗口最小化到托盘 |
@@ -103,16 +103,22 @@ Copy-Item "C:\Program Files (x86)\Inno Setup 6" .\signing\InnoSetup6-patched -Re
 
 ## 更新检查的 API 用法
 
-JavaDeck 用 BellSoft 官方 API 的三个不同接口：
+JavaDeck 用 BellSoft 官方 API 的两个不同接口：
 
 | 场景 | 接口 | 开销 |
 |---|---|---|
-| 检查某个已装版本是否最新 | `?version-feature=N&version=X` 读 `latestInFeatureVersion` | ~640 B |
-| 拿某大版本最新构建 | `?version-modifier=latest` | ~1.2 KB |
+| 检查已装 JDK 的更新 | `?version-feature=N&version-modifier=latest&bundle-type=...` | ~1.2 KB |
 | 添加 JDK 时的完整列表 | `?version-feature=N&bundle-type=...` | ~256 KB |
 
-注意：`version-modifier=latest` 返回的是「该大版本的最新」，**不含「你装的是否最新」语义**，
-所以检查更新必须用按 `version` 查询读 `latestInFeatureVersion`。
+对每个已装大版本只发一次 `version-modifier=latest`，在返回的最新构建里按版本号
+（`BuildKey`）取最大者，与已装版本严格比较——只有确实更新才提示，绝不把降级当更新。
+
+**为什么不能只看 `latestInFeatureVersion`**：BellSoft 对同一大版本的 psu / cspu 两条
+构建线都会置 `true`。例如已装 `17.0.21.0.3+5` 时该标志为 `true`，但官方已有更新的
+`17.0.21.1+5`（晚 3 周发布）。只看标志会把这类小版本更新全部漏掉。
+
+`BuildKey` 同时处理 Java 8 的 `8u514` 写法（按 `u` 拆分），否则所有 `8uXXX` 会算出
+相同的键值、永远无法比较。
 
 ## 许可证
 
