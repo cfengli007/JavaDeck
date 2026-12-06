@@ -296,26 +296,46 @@ public sealed class LibericaClient
         string url, string destFile, long expectedSize, string expectedSha1,
         IProgress<(long done, long total)>? progress, CancellationToken ct, int segments = 6)
     {
-        using var probe = await Http.GetAsync(url, HttpCompletionOption.ResponseHeadersRead, ct);
-        probe.EnsureSuccessStatusCode();
-
-        var total = probe.Content.Headers.ContentLength ?? expectedSize;
-        var acceptRanges = probe.Headers.AcceptRanges.Any(r => r.Equals("bytes", StringComparison.OrdinalIgnoreCase));
-
-        if (!acceptRanges || total <= 0 || segments <= 1)
-            await DownloadSingleAsync(url, destFile, total, progress, ct);
-        else
+        // 先写 .part，校验通过才改名为正式文件。
+        // 分段下载会 SetLength 预分配，中途取消/崩溃会留下「大小恰好正确」的稀疏文件；
+        // 若直接写最终路径，调用方的「大小相同 = 缓存可用」判断就会把坏文件当缓存。
+        var part = destFile + ".part";
+        try
         {
-            try { await DownloadSegmentedAsync(url, destFile, total, progress, ct, segments); }
-            catch (OperationCanceledException) { throw; }
-            catch { await DownloadSingleAsync(url, destFile, total, progress, ct); }
+            using (var probe = await Http.GetAsync(url, HttpCompletionOption.ResponseHeadersRead, ct))
+            {
+                probe.EnsureSuccessStatusCode();
+
+                var total = probe.Content.Headers.ContentLength ?? expectedSize;
+                var acceptRanges = probe.Headers.AcceptRanges.Any(r => r.Equals("bytes", StringComparison.OrdinalIgnoreCase));
+
+                if (!acceptRanges || total <= 0 || segments <= 1)
+                    await DownloadSingleAsync(url, part, total, progress, ct);
+                else
+                {
+                    try { await DownloadSegmentedAsync(url, part, total, progress, ct, segments); }
+                    catch (OperationCanceledException) { throw; }
+                    catch { await DownloadSingleAsync(url, part, total, progress, ct); }
+                }
+            }
+
+            var actualSize = new FileInfo(part).Length;
+            if (expectedSize > 0 && actualSize != expectedSize)
+                throw new IOException($"下载大小不符：期望 {expectedSize}，实际 {actualSize}");
+
+            if (!string.IsNullOrEmpty(expectedSha1))
+            {
+                var actual = await HashFileAsync(part, ct);
+                if (!string.Equals(actual, expectedSha1, StringComparison.OrdinalIgnoreCase))
+                    throw new IOException($"SHA1 校验失败：期望 {expectedSha1}，实际 {actual}");
+            }
+
+            File.Move(part, destFile, overwrite: true);
         }
-
-        if (!string.IsNullOrEmpty(expectedSha1))
+        catch
         {
-            var actual = await Task.Run(() => HashFile(destFile), ct);
-            if (!string.Equals(actual, expectedSha1, StringComparison.OrdinalIgnoreCase))
-                throw new IOException($"SHA1 校验失败：期望 {expectedSha1}，实际 {actual}");
+            try { if (File.Exists(part)) File.Delete(part); } catch { }
+            throw;
         }
     }
 
@@ -338,7 +358,11 @@ public sealed class LibericaClient
                 using var req = new HttpRequestMessage(HttpMethod.Get, url);
                 req.Headers.Range = new System.Net.Http.Headers.RangeHeaderValue(start, end);
                 using var resp = await Http.SendAsync(req, HttpCompletionOption.ResponseHeadersRead, ct);
-                resp.EnsureSuccessStatusCode();
+                if (resp.StatusCode != System.Net.HttpStatusCode.PartialContent)
+                    throw new IOException($"分段下载未返回 206：{(int)resp.StatusCode}");
+                var cr = resp.Content.Headers.ContentRange;
+                if (cr?.From != start || cr?.To != end)
+                    throw new IOException($"分段范围不符：请求 {start}-{end}，实际 {cr}");
                 await using var src = await resp.Content.ReadAsStreamAsync(ct);
                 var buffer = new byte[1 << 16];
                 long pos = start;
@@ -375,10 +399,12 @@ public sealed class LibericaClient
         }
     }
 
-    private static string HashFile(string path)
+    /// <summary>计算文件的 SHA1（小写十六进制）。用于下载校验与缓存校验。</summary>
+    public static async Task<string> HashFileAsync(string path, CancellationToken ct = default)
     {
+        await using var fs = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.Read, 1 << 20, true);
         using var sha = System.Security.Cryptography.SHA1.Create();
-        using var fs = File.OpenRead(path);
-        return Convert.ToHexString(sha.ComputeHash(fs)).ToLowerInvariant();
+        var hash = await sha.ComputeHashAsync(fs, ct);
+        return Convert.ToHexString(hash).ToLowerInvariant();
     }
 }

@@ -175,7 +175,7 @@ public sealed class InstallQueue
             job.Detail = "已删除 " + target.Path;
         }
         catch (OperationCanceledException) { job.State = JobState.Cancelled; }
-        catch (Exception ex) { job.State = JobState.Failed; job.Error = ex.Message; }
+        catch (Exception ex) { App.LogFatal(ex); job.State = JobState.Failed; job.Error = ex.Message; }
         finally { JobFinished?.Invoke(job); }
     }
 
@@ -203,10 +203,21 @@ public sealed class InstallQueue
             if (job.Cts.IsCancellationRequested) { job.State = JobState.Cancelled; return; }
 
             job.State = JobState.Downloading;
-            if (File.Exists(zip) && new FileInfo(zip).Length == job.Release.Size)
+
+            // 缓存必须校验哈希：旧版本中断下载会留下「大小恰好正确、内容为空洞」的文件，
+            // 只比大小会让它被永久复用，导致用户每次重试都在同一处失败。
+            var useCache = File.Exists(zip) && new FileInfo(zip).Length == job.Release.Size;
+            if (useCache && !string.IsNullOrEmpty(job.Release.Sha1))
+            {
+                job.Detail = "校验已下载的缓存…";
+                var cachedSha1 = await LibericaClient.HashFileAsync(zip, job.Cts.Token);
+                useCache = string.Equals(cachedSha1, job.Release.Sha1, StringComparison.OrdinalIgnoreCase);
+            }
+
+            if (useCache)
             {
                 job.Progress = 100;
-                job.Detail = "使用已下载的缓存";
+                job.Detail = "使用已下载的缓存（已校验）";
             }
             else
             {
@@ -228,6 +239,7 @@ public sealed class InstallQueue
         }
         catch (Exception ex)
         {
+            App.LogFatal(ex);
             job.State = JobState.Failed;
             job.Error = ex.Message;
             JobFinished?.Invoke(job);
@@ -259,7 +271,7 @@ public sealed class InstallQueue
                     _store.Delete(job.ReplacedJdk, null);
                     removedOld.Add(job.ReplacedJdk.Version);
                 }
-                catch { }
+                catch (Exception ex) { App.LogFatal(ex); }
             }
             // 兜底：同一大版本下的其它目录也清掉（用户要求更新后不留旧版）
             if (job.Kind == JobKind.Update || job.ReplacedJdk != null)
@@ -300,6 +312,7 @@ public sealed class InstallQueue
         }
         catch (Exception ex)
         {
+            App.LogFatal(ex);
             job.State = JobState.Failed;
             job.Error = ex.Message;
         }
